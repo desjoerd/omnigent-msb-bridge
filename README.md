@@ -28,21 +28,24 @@ uv tool install omnigent --with <path-to-or-name-of-this-package>
 Server `config.yaml` block (validated by a pydantic model with
 `extra="forbid"` — typos stop server startup):
 
+Verified working config (this machine):
+
 ```yaml
 sandbox:
   provider: msb-bridge
-  server_url: http://172.29.156.219:8000   # the WSL-side address, see caveat
+  server_url: http://172.29.156.219:6767   # the WSL-side address, see caveat
   msb-bridge:
     # msb_path: /mnt/c/Users/you/.microsandbox/bin/msb.exe  # optional; auto-resolved
     image: ghcr.io/omnigent-ai/omnigent-host:latest          # default
-    cpus: 2
-    memory_mib: 4096
-    env: [GIT_TOKEN]                # server env vars injected into sandboxes
-    network_mode: public            # msb --net profile
-    net_rules:                      # raw --net-rule tokens
-      - "allow@172.29.0.0/16"       # REQUIRED to reach the WSL-side server
-    idle_timeout_s: 86400
+    network_mode: public              # msb --net profile
+    net_rules:                        # raw --net-rule tokens
+      - "allow@172.29.144.0/20"       # REQUIRED: msb default denies private
+                                      # destinations; /20 covers WSL IP changes
 ```
+
+Optional keys: `cpus` (2), `memory_mib` (4096), `env` (server env var names
+injected into sandboxes), `net_default`, `idle_timeout_s` (86400), plus the
+three timeout knobs.
 
 `msb_path` resolution order: explicit config → `/mnt/c/Users/*/\.microsandbox/bin/msb.exe`
 (glob, no hardcoded username) → `msb` on PATH.
@@ -58,8 +61,28 @@ machine (msb 0.8.4, WSL2 NAT mode):
 - The Omnigent server must listen on `0.0.0.0`, not just `127.0.0.1` —
   guest traffic arrives NATed via the Windows WSL vEthernet adapter.
 - The WSL NAT subnet (`172.29.x.x` here) is re-randomized on WSL restarts,
-  so `server_url` and the allow rule may need updating after a reboot.
-  No Windows-side changes are required.
+  so `server_url` may need updating after a reboot. No Windows-side changes
+  are required.
+- `omnigent host` (local mode) hardcodes its server child to `127.0.0.1`,
+  so managed sandboxes need the server run separately:
+
+  ```bash
+  ~/run-omnigent-server.sh   # refreshes server_url with the current WSL IP,
+                             # binds 0.0.0.0, keeps single-user mode
+  ```
+
+  The browser UI keeps working on `http://localhost:6767` via WSL localhost
+  forwarding.
+- `--net host` on msb.exe does **not** share the Windows loopback (the guest
+  stays on msb's private NAT), so there is no loopback shortcut.
+
+## End-to-end validation (this machine)
+
+`POST /v1/sessions` with `host_type: "managed"`, `sandbox_provider:
+"msb-bridge"` and a git repo as workspace: server → `msb create` (pulls the
+prebaked host image) → guest boots, clones the repo, dials back to the server
+through the WSL NAT → host and runner come online → session delete →
+`msb stop` + `msb rm`. All verified working.
 
 ## Smoke test
 
