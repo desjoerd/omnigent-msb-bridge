@@ -86,10 +86,16 @@ Requirements and semantics:
 - Revisions are content hashes of each profile's settings. Editing a
   profile invalidates sessions pinned to its old revision, which then
   report "profile changed; choose it again" rather than silently drifting.
-- Custom images: build from the `host` target of the omnigent
-  `deploy/docker/Dockerfile` (or layer on the official image) and push to
-  a registry the Windows side can pull from — private registries need
-  msb-side credentials, which this setup avoids.
+- Custom images are delivered through a **local registry in WSL** (never a
+  public package): a `registry:2` container runs under podman on port 5000
+  (the boot script starts it as `msb-registry`), images are pushed with
+  `podman push --tls-verify=false localhost:5000/<name>:<tag>`, and the
+  Windows side pulls with `msb pull --insecure <wsl-ip>:5000/<name>:<tag>`
+  (msb otherwise forces HTTPS). Profile `image:` fields reference
+  `<wsl-ip>:5000/...`; the boot script refreshes that IP after a WSL
+  reboot, like `server_url`. A host image must put `omnigent` on PATH and
+  set `IS_SANDBOX=1` (see `.devcontainer/Dockerfile.omnigent` in the
+  CLEAR-Tariff repo for a worked example).
 
 ## Networking caveat (WSL2 NAT)
 
