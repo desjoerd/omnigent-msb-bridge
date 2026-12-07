@@ -25,12 +25,14 @@ from omnigent.onboarding.sandboxes.base import (
     RemoteProcess,
     SandboxGoneError,
 )
+from omnigent.onboarding.sandboxes.profiles import SandboxProfileChanged
 from omnigent.onboarding.sandboxes.types import SandboxCapabilities
 
 from .config import (
     SANDBOX_ENV_PASSTHROUGH_ENV_VAR,
     HOST_IMAGE_ENV_VAR,
     MsbBridgeConfig,
+    SandboxProfileSpec,
 )
 from .msb_cli import MsbError, resolve_msb_executable, run_msb
 
@@ -39,6 +41,8 @@ class MsbBridgeLauncher(ExecModelHostLauncher):
     """Exec-model launcher driving ``msb.exe`` through WSL interop."""
 
     provider: ClassVar[str] = "msb-bridge"
+
+    manages_profiles: ClassVar[bool] = True
 
     def __init__(self, *, config: MsbBridgeConfig | None = None) -> None:
         self._config = config or MsbBridgeConfig()
@@ -58,6 +62,52 @@ class MsbBridgeLauncher(ExecModelHostLauncher):
             streaming_exec=True,
             foreground_exec=True,
         )
+
+    # ── Sandbox profiles ───────────────────────────────
+
+    def list_profiles(self, context) -> list | None:
+        """Advertise the configured profiles to the Omnigent profile catalog.
+
+        Configuration lives in the server config block (this deployment's
+        "provider-owned" store). This is a single-user machine, so every
+        caller is authorized for every profile.
+
+        :param context: Trusted caller context (unused here).
+        :returns: One :class:`ProviderSandboxProfile` per configured profile.
+        """
+        from omnigent.onboarding.sandboxes.profiles import ProviderSandboxProfile
+
+        return [
+            ProviderSandboxProfile(
+                id=spec.id,
+                name=spec.name,
+                description=spec.description,
+                revision=spec.revision(),
+            )
+            for spec in self._config.profiles
+        ]
+
+    def select_profile(self, context, profile) -> None:
+        """Pin the launcher to one configured profile before launch.
+
+        Re-reads the config (the source of truth), rejects a stale revision,
+        and applies the profile's overrides over the base config on this
+        instance.
+
+        :param context: Trusted caller context (unused here).
+        :param profile: The exact ``{id, name, description, revision}``
+            selection saved with the session.
+        :raises SandboxProfileChanged: When no profile with that id exists
+            anymore, or its settings changed since the selection was saved.
+        """
+        spec = next((p for p in self._config.profiles if p.id == profile.id), None)
+        if spec is None or spec.revision() != profile.revision:
+            raise SandboxProfileChanged(
+                f"msb-bridge profile '{profile.id}' changed or no longer exists; "
+                "choose it again"
+            )
+        overrides = spec.overrides()
+        self._config = self._config.model_copy(update=overrides)
 
     # ── Config resolution ──────────────────────────────
 

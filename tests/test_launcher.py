@@ -237,3 +237,86 @@ class TestCaptureLogs:
 
     def test_capture_logs_missing_sandbox_none(self, launcher):
         assert launcher.capture_logs("gone-123") is None
+
+
+class TestSandboxProfiles:
+    def _config_with_profiles(self, fake_msb: FakeMsb, **extra):
+        from omnigent.community.sandbox.msb_bridge.config import SandboxProfileSpec
+
+        return MsbBridgeConfig(
+            msb_path=fake_msb.path,
+            image="alpine",
+            profiles=[
+                SandboxProfileSpec(
+                    id="default", name="Default", description="base image"
+                ),
+                SandboxProfileSpec(
+                    id="rust", name="Rust dev", image="docker.io/me/rust:1", cpus=4
+                ),
+            ],
+            **extra,
+        )
+
+    def test_manages_profiles_advertised(self):
+        from omnigent.community.sandbox.msb_bridge.plugin import get_contribution
+
+        meta = get_contribution().providers["msb-bridge"]
+        assert meta.manages_profiles is True
+
+    def test_list_profiles(self, fake_msb: FakeMsb):
+        launcher = MsbBridgeLauncher(config=self._config_with_profiles(fake_msb))
+        profiles = launcher.list_profiles(None)
+        assert [p.id for p in profiles] == ["default", "rust"]
+        assert all(p.revision for p in profiles)
+
+    def test_select_profile_applies_overrides(self, fake_msb: FakeMsb):
+        launcher = MsbBridgeLauncher(config=self._config_with_profiles(fake_msb))
+        (rust,) = [p for p in launcher.list_profiles(None) if p.id == "rust"]
+        launcher.select_profile(None, rust)
+        assert launcher._config.image == "docker.io/me/rust:1"
+        assert launcher._config.cpus == 4
+        # unset fields inherit the base config
+        assert launcher._config.memory_mib == 4096
+        # and the override reaches provisioning
+        sandbox_id = launcher.provision("managed-prof")
+        (create_args,) = fake_msb.recorded()
+        assert create_args[1] == "docker.io/me/rust:1"
+        assert create_args[create_args.index("--cpus") + 1] == "4"
+
+    def test_select_profile_changed_revision(self, fake_msb: FakeMsb):
+        from omnigent.onboarding.sandboxes.profiles import SandboxProfileChanged
+
+        launcher = MsbBridgeLauncher(config=self._config_with_profiles(fake_msb))
+        (rust,) = [p for p in launcher.list_profiles(None) if p.id == "rust"]
+        stale = rust.model_copy(update={"revision": "f" * 32})
+        with pytest.raises(SandboxProfileChanged):
+            launcher.select_profile(None, stale)
+
+    def test_select_profile_removed(self, fake_msb: FakeMsb):
+        from omnigent.onboarding.sandboxes.profiles import SandboxProfileChanged
+
+        launcher = MsbBridgeLauncher(config=self._config_with_profiles(fake_msb))
+        (rust,) = [p for p in launcher.list_profiles(None) if p.id == "rust"]
+        launcher._config = launcher._config.model_copy(update={"profiles": []})
+        with pytest.raises(SandboxProfileChanged):
+            launcher.select_profile(None, rust)
+
+    def test_revision_changes_with_settings(self, fake_msb: FakeMsb):
+        from omnigent.community.sandbox.msb_bridge.config import SandboxProfileSpec
+
+        a = SandboxProfileSpec(id="x", name="X")
+        b = SandboxProfileSpec(id="x", name="X", cpus=8)
+        assert a.revision() != b.revision()
+
+    def test_duplicate_profile_ids_rejected(self, fake_msb: FakeMsb):
+        from omnigent.community.sandbox.msb_bridge.config import SandboxProfileSpec
+        from pydantic import ValidationError
+
+        with pytest.raises(ValidationError):
+            MsbBridgeConfig(
+                msb_path=fake_msb.path,
+                profiles=[
+                    SandboxProfileSpec(id="dup", name="A"),
+                    SandboxProfileSpec(id="dup", name="B"),
+                ],
+            )

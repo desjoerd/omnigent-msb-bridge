@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
-from pydantic import BaseModel, ConfigDict
+import hashlib
+import json
+import re
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 # Defaults mirror the built-in microsandbox provider so a bridge config only
 # needs to state what differs.
@@ -17,6 +21,56 @@ HOST_IMAGE_ENV_VAR = "OMNIGENT_MSB_BRIDGE_HOST_IMAGE"
 # Comma-separated server-env var names injected into sandboxes when the
 # config block omits ``env`` (mirrors OMNIGENT_MICROSANDBOX_SANDBOX_ENV).
 SANDBOX_ENV_PASSTHROUGH_ENV_VAR = "OMNIGENT_MSB_BRIDGE_SANDBOX_ENV"
+
+
+PROFILE_ID_PATTERN = r"^[a-z0-9][a-z0-9_-]{0,63}$"
+"""Same id shape the core Omnigent profile contract enforces."""
+
+
+class SandboxProfileSpec(BaseModel):
+    """One provider-managed sandbox profile: base config + per-profile overrides.
+
+    Profiles are the first-class Omnigent mechanism for per-project sandbox
+    variation (image, resources, ...). Fields left ``None`` inherit the
+    value from the enclosing :class:`MsbBridgeConfig`.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    id: str = Field(pattern=PROFILE_ID_PATTERN)
+    name: str = Field(min_length=1, max_length=100)
+    description: str = Field(default="", max_length=500)
+
+    image: str | None = None
+    cpus: int | None = None
+    memory_mib: int | None = None
+    env: list[str] | None = None
+    network_mode: str | None = None
+    net_rules: list[str] | None = None
+    net_default: str | None = None
+    idle_timeout_s: int | None = None
+
+    def revision(self) -> str:
+        """Content-hash revision of this profile's effective settings.
+
+        Omnigent treats revisions as opaque: a saved session selection pins
+        an exact revision, and :meth:`omnigent.community.sandbox.msb_bridge
+        .launcher.MsbBridgeLauncher.select_profile` fails with
+        ``SandboxProfileChanged`` when the config no longer matches. Hashing
+        the settings gives that semantics for free — editing any field here
+        changes the revision.
+        """
+        payload = json.dumps(self.model_dump(), sort_keys=True)
+        return hashlib.sha256(payload.encode()).hexdigest()[:32]
+
+    def overrides(self) -> dict[str, object]:
+        """The set (non-``None``) config fields to apply over the base config."""
+        meta = {"id", "name", "description"}
+        return {
+            k: v
+            for k, v in self.model_dump().items()
+            if v is not None and k not in meta
+        }
 
 
 class MsbBridgeConfig(BaseModel):
@@ -73,3 +127,16 @@ class MsbBridgeConfig(BaseModel):
 
     terminate_timeout_s: float = 120.0
     """Wall-clock cap for the ``msb stop`` / ``msb rm`` pair."""
+
+    profiles: list[SandboxProfileSpec] = []
+    """Provider-managed sandbox profiles advertised to Omnigent. When
+    non-empty the launcher requires a profile selection at launch
+    (server-side ``sandbox.default_profile_id`` preselects one). Profile
+    ids must be unique."""
+
+    @model_validator(mode="after")
+    def _unique_profile_ids(self) -> MsbBridgeConfig:
+        ids = [p.id for p in self.profiles]
+        if len(ids) != len(set(ids)):
+            raise ValueError("sandbox.msb-bridge.profiles ids must be unique")
+        return self

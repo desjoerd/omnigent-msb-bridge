@@ -21,6 +21,7 @@ def get_contribution() -> SandboxProviderContribution:
                     "omnigent.community.sandbox.msb_bridge.launcher:MsbBridgeLauncher"
                 ),
                 config_model=MsbBridgeConfig,
+                manages_profiles=True,
             )
         },
     )

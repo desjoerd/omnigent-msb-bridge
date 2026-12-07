@@ -53,6 +53,44 @@ three timeout knobs.
 `msb_path` resolution order: explicit config → `/mnt/c/Users/*/\.microsandbox/bin/msb.exe`
 (glob, no hardcoded username) → `msb` on PATH.
 
+## Sandbox profiles (per-project images)
+
+The provider manages Omnigent **sandbox profiles** — the first-class
+mechanism for per-project sandbox variation. Profiles live in the config
+block; each overrides base settings (`image`, `cpus`, `memory_mib`, `env`,
+network keys, `idle_timeout_s`) and inherits everything else:
+
+```yaml
+sandbox:
+  provider: msb-bridge
+  default_profile_id: default     # preselected for new sessions
+  msb-bridge:
+    image: ghcr.io/omnigent-ai/omnigent-host:latest
+    profiles:
+      - id: default
+        name: Default
+        description: Standard Omnigent host image
+      - id: rust
+        name: Rust dev
+        image: docker.io/<you>/omnigent-host-rust:latest
+        cpus: 4
+```
+
+Requirements and semantics:
+
+- The server feature flag must be on: `OMNIGENT_FEATURES=sandbox_profiles`
+  (the boot script `~/run-omnigent-server.sh` sets it).
+- With profiles advertised, **every managed launch requires a profile
+  selection** — set `default_profile_id` or pick one per session in the UI
+  (`GET /v1/sandbox-profiles` lists them).
+- Revisions are content hashes of each profile's settings. Editing a
+  profile invalidates sessions pinned to its old revision, which then
+  report "profile changed; choose it again" rather than silently drifting.
+- Custom images: build from the `host` target of the omnigent
+  `deploy/docker/Dockerfile` (or layer on the official image) and push to
+  a registry the Windows side can pull from — private registries need
+  msb-side credentials, which this setup avoids.
+
 ## Networking caveat (WSL2 NAT)
 
 The VMs run on Windows; the Omnigent server runs in WSL. Validated on this
