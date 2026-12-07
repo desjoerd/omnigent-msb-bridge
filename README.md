@@ -78,8 +78,15 @@ sandbox:
 
 Requirements and semantics:
 
+- **Currently disabled.** Profiles require a real authenticated account
+  (the server rejects the single-user `local` identity with 401), so while
+  the server runs in local single-user mode the provider ships with
+  `manages_profiles=False` in both the plugin metadata and the launcher.
+  To re-enable: run the server in accounts mode, set
+  `manages_profiles=True` in `plugin.py` + `launcher.py`, restore
+  `sandbox.default_profile_id` in the config, and set the feature flag.
 - The server feature flag must be on: `OMNIGENT_FEATURES=sandbox_profiles`
-  (the boot script `~/run-omnigent-server.sh` sets it).
+  (the boot script `~/run-omnigent-server.sh` used to set it).
 - With profiles advertised, **every managed launch requires a profile
   selection** — set `default_profile_id` or pick one per session in the UI
   (`GET /v1/sandbox-profiles` lists them).

@@ -21,7 +21,11 @@ def get_contribution() -> SandboxProviderContribution:
                     "omnigent.community.sandbox.msb_bridge.launcher:MsbBridgeLauncher"
                 ),
                 config_model=MsbBridgeConfig,
-                manages_profiles=True,
+                # Profiles require a real authenticated account (the server
+                # rejects the single-user ``local`` identity) and the
+                # ``sandbox_profiles`` feature flag; until this deployment
+                # runs accounts mode, keep the provider profile-free.
+                manages_profiles=False,
             )
         },
     )

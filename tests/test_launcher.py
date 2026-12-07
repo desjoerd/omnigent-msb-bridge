@@ -257,11 +257,16 @@ class TestSandboxProfiles:
             **extra,
         )
 
-    def test_manages_profiles_advertised(self):
+    def test_profiles_not_advertised(self):
+        # Profiles need accounts mode (a real authenticated user) plus the
+        # sandbox_profiles feature flag; until then metadata and launcher
+        # must agree on False or the server rejects every managed launch.
+        from omnigent.community.sandbox.msb_bridge.launcher import MsbBridgeLauncher
         from omnigent.community.sandbox.msb_bridge.plugin import get_contribution
 
         meta = get_contribution().providers["msb-bridge"]
-        assert meta.manages_profiles is True
+        assert meta.manages_profiles is False
+        assert MsbBridgeLauncher.manages_profiles is False
 
     def test_list_profiles(self, fake_msb: FakeMsb):
         launcher = MsbBridgeLauncher(config=self._config_with_profiles(fake_msb))

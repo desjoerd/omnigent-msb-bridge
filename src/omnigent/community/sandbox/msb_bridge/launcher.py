@@ -42,7 +42,11 @@ class MsbBridgeLauncher(ExecModelHostLauncher):
 
     provider: ClassVar[str] = "msb-bridge"
 
-    manages_profiles: ClassVar[bool] = True
+    # Must match the plugin metadata: with profiles unadvertised the server
+    # rejects any launch that expects a profile selection. Flip back to True
+    # (together with the ``sandbox_profiles`` feature flag) under accounts
+    # mode, where a real authenticated user can pick profiles.
+    manages_profiles: ClassVar[bool] = False
 
     def __init__(self, *, config: MsbBridgeConfig | None = None) -> None:
         self._config = config or MsbBridgeConfig()
