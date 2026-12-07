@@ -82,6 +82,22 @@ class TestProvision:
         assert create_args[create_args.index("--net-rule") + 1] == "allow@172.29.0.0/16"
         assert create_args[create_args.index("--net-default") + 1] == "deny"
 
+    def test_provision_boot_command(self, fake_msb: FakeMsb):
+        launcher = MsbBridgeLauncher(
+            config=MsbBridgeConfig(
+                msb_path=fake_msb.path,
+                image="alpine",
+                boot_command=["/usr/local/bin/omnigent-init.sh"],
+            )
+        )
+        sandbox_id = launcher.provision("managed-boot")
+        commands = [args[0] for args in fake_msb.recorded()]
+        assert commands == ["create", "exec"]
+        (exec_args,) = [a for a in fake_msb.recorded() if a[0] == "exec"]
+        assert exec_args[1] == "-d"
+        assert exec_args[2] == sandbox_id
+        assert exec_args[3:] == ["--", "/usr/local/bin/omnigent-init.sh"]
+
     def test_provision_unset_env_name_fails(self, fake_msb: FakeMsb):
         launcher = MsbBridgeLauncher(
             config=MsbBridgeConfig(msb_path=fake_msb.path, env=["ABSENT_VAR_XYZ"])

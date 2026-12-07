@@ -68,6 +68,9 @@ def main(argv: list[str]) -> int:
         return 0
 
     if cmd == "exec":
+        # Real msb accepts flags (e.g. -d) before the sandbox name.
+        while rest and rest[0].startswith("-"):
+            rest = rest[1:]
         if not rest:
             print("error: sandbox name required", file=sys.stderr)
             return 1

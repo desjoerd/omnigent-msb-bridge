@@ -128,6 +128,12 @@ class MsbBridgeConfig(BaseModel):
     terminate_timeout_s: float = 120.0
     """Wall-clock cap for the ``msb stop`` / ``msb rm`` pair."""
 
+    boot_command: list[str] | None = None
+    """Command started as a detached msb job (``msb exec -d``) right
+    after provisioning, e.g. a Docker daemon for Testcontainers. The
+    image's own CMD does not run: msb guests boot into the msb agent
+    (``/init.krun``) and only spawn processes on demand."""
+
     profiles: list[SandboxProfileSpec] = []
     """Provider-managed sandbox profiles advertised to Omnigent. When
     non-empty the launcher requires a profile selection at launch

@@ -208,6 +208,24 @@ class MsbBridgeLauncher(ExecModelHostLauncher):
             self._best_effort_remove(sandbox_id)
             raise click.ClickException(f"msb sandbox creation failed: {exc.message}") from exc
         click.echo(f"  → created {sandbox_id}")
+
+        if config.boot_command:
+            # The guest boots into the msb agent only; the image CMD never
+            # runs. Fire the boot command as a detached job so daemons the
+            # workload depends on (e.g. dockerd) are up before `omnigent
+            # host` starts.
+            try:
+                run_msb(
+                    self._cli(),
+                    ["exec", "-d", sandbox_id, "--", *config.boot_command],
+                    timeout=config.run_timeout_s,
+                )
+            except MsbError as exc:
+                self._best_effort_remove(sandbox_id)
+                raise click.ClickException(
+                    f"msb boot command failed: {exc.message}"
+                ) from exc
+            click.echo(f"  → boot command started: {' '.join(config.boot_command)}")
         return sandbox_id
 
     def _best_effort_remove(self, sandbox_id: str) -> None:
