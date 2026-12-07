@@ -9,9 +9,12 @@ it, and the base class composes ``start_host`` from ``run`` / ``run_background``
 from __future__ import annotations
 
 import contextlib
+import json
 import os
 import secrets
-from typing import ClassVar
+import subprocess
+from pathlib import Path
+from typing import ClassVar, Iterator
 
 import click
 
@@ -19,6 +22,8 @@ from omnigent.onboarding.sandboxes.base import (
     DEFAULT_HOST_IMAGE,
     ExecModelHostLauncher,
     RemoteCommandResult,
+    RemoteProcess,
+    SandboxGoneError,
 )
 from omnigent.onboarding.sandboxes.types import SandboxCapabilities
 
@@ -44,12 +49,14 @@ class MsbBridgeLauncher(ExecModelHostLauncher):
         return SandboxCapabilities(
             cli_bootstrap=False,
             managed_launch=True,
+            # Forwarding would need `msb ssh serve` + OpenSSH -L through the
+            # Windows side; left off until validated end-to-end.
             local_port_forward=False,
-            resume_stopped=False,
+            resume_stopped=True,
             programmatic_terminate=True,
-            file_copy=False,
-            streaming_exec=False,
-            foreground_exec=False,
+            file_copy=True,
+            streaming_exec=True,
+            foreground_exec=True,
         )
 
     # ── Config resolution ──────────────────────────────
@@ -194,6 +201,167 @@ class MsbBridgeLauncher(ExecModelHostLauncher):
             returncode=completed.returncode, stdout=stdout, stderr=stderr
         )
 
+    # ── Phase 2: transport + lifecycle extras ─────────
+
+    def put(self, sandbox_id: str, local_path: Path, remote_path: str) -> None:
+        """Copy a local file into the sandbox via ``msb cp``.
+
+        :param sandbox_id: Target sandbox name.
+        :param local_path: File on this (WSL) machine.
+        :param remote_path: Absolute destination path inside the sandbox.
+        :raises click.ClickException: If the copy fails.
+        """
+        args = ["cp", str(local_path), f"{sandbox_id}:{remote_path}"]
+        try:
+            run_msb(self._cli(), args, timeout=self._config.run_timeout_s)
+        except MsbError as exc:
+            raise click.ClickException(
+                f"msb cp into sandbox '{sandbox_id}' failed: {exc.message}"
+            ) from exc
+
+    def stream_exec(
+        self, sandbox_id: str, command: str, *, pty: bool = False
+    ) -> RemoteProcess:
+        """Stream a command's output via ``msb exec --stream``.
+
+        Non-PTY commands merge guest stderr into stdout (``2>&1``), matching
+        the combined-stream convention; PTY output is already merged in-guest.
+        The msb CLI itself exits with the guest command's exit code.
+
+        :param sandbox_id: Target sandbox name.
+        :param command: Shell command executed under the guest's ``sh -c``.
+        :param pty: Allocate a guest TTY (interactive output).
+        :returns: A :class:`RemoteProcess` over the live stream.
+        """
+        args = ["exec", sandbox_id]
+        if not pty:
+            args.append("--no-tty")
+        args += ["--stream", "--", "sh", "-c", command if pty else f"{command} 2>&1"]
+        proc = subprocess.Popen(
+            [self._cli(), *args],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        return _MsbRemoteProcess(proc)
+
+    def exec_foreground(self, sandbox_id: str, command: str) -> int:
+        """Run a command with this terminal's stdio; block until it exits.
+
+        Killing the WSL-side ``msb`` process tears down the guest job, so
+        Ctrl-C detaches and cleans up (msb kills the guest job with it).
+
+        :param sandbox_id: Target sandbox name.
+        :param command: Shell command executed under the guest's ``sh -c``.
+        :returns: The guest command's exit code.
+        """
+        args = [self._cli(), "exec", sandbox_id, "--", "sh", "-c", command]
+        proc = subprocess.Popen(args)
+        try:
+            return proc.wait()
+        except KeyboardInterrupt:
+            with contextlib.suppress(OSError):
+                proc.kill()
+            proc.wait()
+            raise
+
+    def keep_alive(self, sandbox_id: str) -> bool | None:
+        """Refresh the sandbox idle timer via ``msb touch``.
+
+        :param sandbox_id: Target sandbox name.
+        :returns: ``True`` on success, ``False`` if the refresh could not be
+            confirmed (warning already logged).
+        """
+        try:
+            run_msb(self._cli(), ["touch", sandbox_id], timeout=60.0)
+        except MsbError as exc:
+            click.echo(
+                f"warning: msb touch on '{sandbox_id}' failed: {exc.message}",
+                err=True,
+            )
+            return False
+        return True
+
+    def resume(self, sandbox_id: str) -> None:
+        """Restart a stopped sandbox in place via ``msb start``.
+
+        The writable layer survives a stop, so the sandbox comes back with
+        its state intact.
+
+        :param sandbox_id: Target sandbox name.
+        :raises SandboxGoneError: If the sandbox no longer exists.
+        :raises click.ClickException: If the start fails.
+        """
+        try:
+            run_msb(self._cli(), ["start", sandbox_id], timeout=300.0)
+        except MsbError as exc:
+            if "not found" in exc.message.lower():
+                raise SandboxGoneError(
+                    f"msb sandbox '{sandbox_id}' no longer exists"
+                ) from exc
+            raise click.ClickException(
+                f"could not start msb sandbox '{sandbox_id}': {exc.message}"
+            ) from exc
+
+    def is_running(self, sandbox_id: str) -> bool | None:
+        """Whether the sandbox is running, via ``msb status --format json``.
+
+        :param sandbox_id: Target sandbox name.
+        :returns: ``True`` running, ``False`` stopped or gone, ``None`` when
+            the CLI could not answer (warning already logged).
+        """
+        try:
+            completed = run_msb(
+                self._cli(),
+                ["status", sandbox_id, "--format", "json"],
+                timeout=60.0,
+                check=False,
+            )
+        except (MsbError, subprocess.TimeoutExpired) as exc:
+            click.echo(
+                f"warning: msb status on '{sandbox_id}' failed: {exc.message}",
+                err=True,
+            )
+            return None
+        if completed.returncode != 0:
+            detail = (completed.stderr or completed.stdout).strip().lower()
+            if "not found" in detail:
+                return False
+            click.echo(
+                f"warning: msb status on '{sandbox_id}' exited "
+                f"{completed.returncode}: {detail}",
+                err=True,
+            )
+            return None
+        try:
+            state = json.loads(completed.stdout).get("status", "")
+        except ValueError:
+            return None
+        return state.lower() == "running"
+
+    def capture_logs(self, sandbox_id: str) -> str | None:
+        """Tail captured sandbox output via ``msb logs``.
+
+        :param sandbox_id: Target sandbox name.
+        :returns: The last 100 log entries as text, or ``None`` when no
+            logs are available.
+        """
+        try:
+            completed = run_msb(
+                self._cli(),
+                ["logs", sandbox_id, "--tail", "100"],
+                timeout=60.0,
+                check=False,
+            )
+        except (MsbError, subprocess.TimeoutExpired):
+            return None
+        if completed.returncode != 0:
+            return None
+        output = completed.stdout.strip()
+        return output or None
+
     def terminate(self, sandbox_id: str) -> None:
         """Stop and remove a sandbox; an already-absent sandbox is success.
 
@@ -211,3 +379,35 @@ class MsbBridgeLauncher(ExecModelHostLauncher):
             raise click.ClickException(
                 f"could not remove msb sandbox '{sandbox_id}': {exc.message}"
             ) from exc
+
+class _MsbRemoteProcess(RemoteProcess):
+    """RemoteProcess wrapping a live ``msb exec --stream`` subprocess.
+
+    The msb CLI merges guest output onto its own stdout and exits with the
+    guest command's exit code, so ``wait()`` is the process exit code.
+    """
+
+    def __init__(self, proc: subprocess.Popen[str]) -> None:
+        self._proc = proc
+        self._lines: Iterator[str] | None = None
+        self._exit_code: int | None = None
+
+    @property
+    def lines(self) -> Iterator[str]:
+        """Same iterator on every access, so callers can pause and resume."""
+        if self._lines is None:
+            self._lines = iter(self._proc.stdout or ())
+        return self._lines
+
+    def wait(self) -> int:
+        if self._exit_code is None:
+            self._exit_code = self._proc.wait()
+        return self._exit_code
+
+    def close(self) -> None:
+        if self._proc.poll() is None:
+            with contextlib.suppress(OSError):
+                self._proc.kill()
+            self._proc.wait()
+        if self._exit_code is None:
+            self._exit_code = self._proc.returncode

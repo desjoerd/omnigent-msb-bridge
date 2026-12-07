@@ -82,8 +82,9 @@ def main(argv: list[str]) -> int:
         # Find the guest command after `--`
         guest_cmd = rest[rest.index("--") + 1 :] if "--" in rest else rest
         joined = " ".join(guest_cmd)
-        # Simulate stderr via `>&2` and `exit N` codes in the guest command
-        if ">&2" in joined:
+        # Simulate stderr via `>&2` / `2>&1` and `exit N` codes in the
+        # guest command
+        if ">&2" in joined or "2>&1" in joined:
             print("simulated stderr output", file=sys.stderr)
         match = re.search(r"\bexit\s+(\d+)\b", joined)
         if match:
@@ -118,7 +119,65 @@ def main(argv: list[str]) -> int:
         return 0
 
     if cmd == "status":
+        if "--format" in rest:
+            name = rest[0]
+            box = state["sandboxes"].get(name)
+            if box is None:
+                print(f"error: sandbox '{name}' not found", file=sys.stderr)
+                return 1
+            print(json.dumps({"name": name, "status": box["status"], "image": box["image"]}))
+            return 0
         print(json.dumps([{"name": n, **b} for n, b in state["sandboxes"].items()]))
+        return 0
+
+    if cmd == "start":
+        name = rest[0] if rest else None
+        box = state["sandboxes"].get(name)
+        if box is None:
+            print(f"error: sandbox '{name}' not found", file=sys.stderr)
+            return 1
+        box["status"] = "Running"
+        _save(state)
+        return 0
+
+    if cmd == "touch":
+        for name in rest:
+            if name not in state["sandboxes"]:
+                print(f"error: sandbox '{name}' not found", file=sys.stderr)
+                return 1
+        return 0
+
+    if cmd == "ping":
+        for name in rest:
+            if name not in state["sandboxes"]:
+                print(f"error: sandbox '{name}' not found", file=sys.stderr)
+                return 1
+            if state["sandboxes"][name]["status"] != "Running":
+                print(f"error: sandbox '{name}' is not running", file=sys.stderr)
+                return 1
+        return 0
+
+    if cmd == "logs":
+        name = rest[0] if rest else None
+        if name not in state["sandboxes"]:
+            print(f"error: sandbox '{name}' not found", file=sys.stderr)
+            return 1
+        print(f"fake log line 1 for {name}")
+        print("fake log line 2")
+        return 0
+
+    if cmd == "cp":
+        # `cp <local> <sandbox>:<remote>` — record the copy target only.
+        if len(rest) != 2:
+            print("error: cp requires source and destination", file=sys.stderr)
+            return 1
+        dst = rest[1]
+        name = dst.split(":", 1)[0] if ":" in dst else None
+        if name not in state["sandboxes"]:
+            print(f"error: sandbox '{name}' not found", file=sys.stderr)
+            return 1
+        state["sandboxes"][name].setdefault("files", []).append(dst)
+        _save(state)
         return 0
 
     print(f"error: unknown command '{cmd}'", file=sys.stderr)

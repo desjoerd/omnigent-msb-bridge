@@ -20,16 +20,16 @@ def launcher(fake_msb: FakeMsb) -> MsbBridgeLauncher:
 
 
 class TestCapabilities:
-    def test_phase1_flags(self):
+    def test_flags(self):
         caps = MsbBridgeLauncher().capabilities
         assert caps.managed_launch is True
         assert caps.programmatic_terminate is True
         assert caps.cli_bootstrap is False
         assert caps.local_port_forward is False
-        assert caps.resume_stopped is False
-        assert caps.file_copy is False
-        assert caps.streaming_exec is False
-        assert caps.foreground_exec is False
+        assert caps.resume_stopped is True
+        assert caps.file_copy is True
+        assert caps.streaming_exec is True
+        assert caps.foreground_exec is True
 
 
 class TestPrepare:
@@ -135,3 +135,105 @@ class TestTerminate:
 
     def test_terminate_absent_is_success(self, launcher):
         launcher.terminate("never-existed")
+
+class TestPut:
+    def test_put_copies_into_sandbox(self, launcher, fake_msb: FakeMsb, tmp_path):
+        sandbox_id = launcher.provision("managed-put")
+        local = tmp_path / "file.txt"
+        local.write_text("hello")
+        launcher.put(sandbox_id, local, "/tmp/file.txt")
+        (cp_args,) = [a for a in fake_msb.recorded() if a[0] == "cp"]
+        assert cp_args == ["cp", str(local), f"{sandbox_id}:/tmp/file.txt"]
+        assert fake_msb.state()["sandboxes"][sandbox_id]["files"] == [
+            f"{sandbox_id}:/tmp/file.txt"
+        ]
+
+    def test_put_missing_sandbox_raises(self, launcher, tmp_path):
+        local = tmp_path / "file.txt"
+        local.write_text("hello")
+        with pytest.raises(click.ClickException, match="cp"):
+            launcher.put("gone-123", local, "/tmp/file.txt")
+
+
+class TestStreamExec:
+    def test_stream_exec_yields_lines_and_exit_code(self, launcher, fake_msb):
+        sandbox_id = launcher.provision("managed-stream")
+        proc = launcher.stream_exec(sandbox_id, "echo hi")
+        lines = list(proc.lines)
+        assert any("fake-exec" in line for line in lines)
+        assert proc.lines is not None  # same underlying iterator semantics
+        assert proc.wait() == 0
+        proc.close()
+        proc.close()  # idempotent
+
+    def test_stream_exec_propagates_exit_code(self, launcher, fake_msb):
+        sandbox_id = launcher.provision("managed-stream2")
+        proc = launcher.stream_exec(sandbox_id, "exit 3")
+        list(proc.lines)
+        assert proc.wait() == 3
+        proc.close()
+
+    def test_stream_exec_merges_stderr_non_pty(self, launcher, fake_msb):
+        sandbox_id = launcher.provision("managed-stream3")
+        proc = launcher.stream_exec(sandbox_id, "echo hi")
+        combined = "".join(proc.lines)
+        assert "simulated stderr output" in combined
+        proc.wait()
+        proc.close()
+
+
+class TestExecForeground:
+    def test_exec_foreground_returns_exit_code(self, launcher, fake_msb, capsys):
+        sandbox_id = launcher.provision("managed-fg")
+        rc = launcher.exec_foreground(sandbox_id, "echo hi")
+        assert rc == 0
+        (exec_args,) = [a for a in fake_msb.recorded() if a[0] == "exec"]
+        assert exec_args[1] == sandbox_id
+        assert exec_args[-3:] == ["sh", "-c", "echo hi"]
+
+    def test_exec_foreground_missing_sandbox_nonzero(self, launcher):
+        assert launcher.exec_foreground("gone-123", "true") != 0
+
+
+class TestKeepAlive:
+    def test_keep_alive_touches(self, launcher, fake_msb):
+        sandbox_id = launcher.provision("managed-ka")
+        assert launcher.keep_alive(sandbox_id) is True
+        (touch_args,) = [a for a in fake_msb.recorded() if a[0] == "touch"]
+        assert touch_args == ["touch", sandbox_id]
+
+    def test_keep_alive_soft_fail(self, launcher):
+        assert launcher.keep_alive("gone-123") is False
+
+
+class TestResumeAndStatus:
+    def test_resume_starts_stopped_sandbox(self, launcher, fake_msb):
+        sandbox_id = launcher.provision("managed-resume")
+        run_msb = __import__(
+            "omnigent.community.sandbox.msb_bridge.msb_cli", fromlist=["run_msb"]
+        ).run_msb
+        run_msb(launcher._cli(), ["stop", sandbox_id], timeout=5)
+        assert launcher.is_running(sandbox_id) is False
+        launcher.resume(sandbox_id)
+        assert launcher.is_running(sandbox_id) is True
+
+    def test_resume_missing_sandbox_gone(self, launcher):
+        from omnigent.onboarding.sandboxes.base import SandboxGoneError
+
+        with pytest.raises(SandboxGoneError):
+            launcher.resume("gone-123")
+
+    def test_is_running_unknown_cli_result(self, launcher):
+        # status of a nonexistent sandbox is reported as not running
+        assert launcher.is_running("gone-123") is False
+
+
+class TestCaptureLogs:
+    def test_capture_logs_returns_text(self, launcher, fake_msb):
+        sandbox_id = launcher.provision("managed-logs")
+        logs = launcher.capture_logs(sandbox_id)
+        assert logs is not None
+        assert "fake log line" in logs
+
+    def test_capture_logs_missing_sandbox_none(self, launcher):
+        assert launcher.capture_logs("gone-123") is None

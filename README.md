@@ -7,8 +7,11 @@ driven through the `msb.exe` CLI over WSL interop.
 - Provider id: `msb-bridge`
 - Entry point: `omnigent.sandbox_providers` →
   `omnigent.community.sandbox.msb_bridge.plugin:get_contribution`
-- Phase 1 (MVP): managed launch only — `prepare`, `provision`, `run`,
-  `terminate` with `managed_launch=True`, `programmatic_terminate=True`.
+- Supports: `prepare`, `provision`, `run`, `terminate` (managed launch), plus
+  `put`, `stream_exec`, `exec_foreground`, `keep_alive`, `resume`,
+  `is_running`, and `capture_logs`.
+- `forward_local_port` is **not** implemented (would need `msb ssh serve` +
+  OpenSSH `-L` through the Windows side; left off until validated).
 
 This exists because the built-in `microsandbox` provider needs a local
 embedded libkrun runtime with `/dev/kvm`, which WSL2 without nested
