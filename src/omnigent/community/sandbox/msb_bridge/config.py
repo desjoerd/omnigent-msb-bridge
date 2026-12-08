@@ -22,9 +22,60 @@ HOST_IMAGE_ENV_VAR = "OMNIGENT_MSB_BRIDGE_HOST_IMAGE"
 # config block omits ``env`` (mirrors OMNIGENT_MICROSANDBOX_SANDBOX_ENV).
 SANDBOX_ENV_PASSTHROUGH_ENV_VAR = "OMNIGENT_MSB_BRIDGE_SANDBOX_ENV"
 
+SECRET_EXACT_OPTIONS = ("no-headers", "query", "body")
+"""Standalone msb ``--secret`` option tokens."""
+
+SECRET_OPTION_VALUE_PREFIXES = ("headers=", "passthrough=")
+"""msb ``--secret`` option tokens that carry a value (``OPTION=...``)."""
+
 
 PROFILE_ID_PATTERN = r"^[a-z0-9][a-z0-9_-]{0,63}$"
 """Same id shape the core Omnigent profile contract enforces."""
+
+ENV_NAME_PATTERN = r"^[A-Za-z_][A-Za-z0-9_]*$"
+"""Shell-safe environment variable name."""
+
+
+class SecretSpec(BaseModel):
+    """One host secret exposed to sandboxes as an msb protected secret.
+
+    msb reads the real value from the host environment variable *env* at
+    start time — never inlined in the sandbox config — and substitutes it
+    into requests to *hosts* only; the guest sees a placeholder. That
+    keeps real credentials out of the sandbox config, the guest
+    environment and process argument lists.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    env: str = Field(pattern=ENV_NAME_PATTERN)
+    """Name of the server-process environment variable holding the value."""
+
+    hosts: list[str] = Field(min_length=1)
+    """Destinations msb may substitute the placeholder for (host matches)."""
+
+    options: list[str] = []
+    """Raw msb option tokens: ``no-headers``, ``headers=[FIELD,...]``,
+    ``query``, ``body`` or ``passthrough=HOST``. Headers are substituted
+    by default; query and body substitution are opt-in."""
+
+    @model_validator(mode="after")
+    def _validate_options(self) -> SecretSpec:
+        for opt in self.options:
+            if opt not in SECRET_EXACT_OPTIONS and not opt.startswith(
+                SECRET_OPTION_VALUE_PREFIXES
+            ):
+                raise ValueError(
+                    f"unknown --secret option '{opt}' (expected one of "
+                    f"{', '.join(SECRET_EXACT_OPTIONS)} or a token starting "
+                    f"with {', '.join(SECRET_OPTION_VALUE_PREFIXES)})"
+                )
+        return self
+
+    def token(self) -> str:
+        """Render as one msb ``--secret`` argument value."""
+        suffix = f":{','.join(self.options)}" if self.options else ""
+        return f"{self.env}{suffix}@{','.join(self.hosts)}"
 
 
 class SandboxProfileSpec(BaseModel):
@@ -45,6 +96,7 @@ class SandboxProfileSpec(BaseModel):
     cpus: int | None = None
     memory_mib: int | None = None
     env: list[str] | None = None
+    secrets: list[SecretSpec] | None = None
     network_mode: str | None = None
     net_rules: list[str] | None = None
     net_default: str | None = None
@@ -100,7 +152,21 @@ class MsbBridgeConfig(BaseModel):
     env: list[str] | None = None
     """Names of server-process environment variables to inject into every
     sandbox (``msb create -e KEY=value``). ``None`` resolves
-    :data:`SANDBOX_ENV_PASSTHROUGH_ENV_VAR` (comma-separated)."""
+    :data:`SANDBOX_ENV_PASSTHROUGH_ENV_VAR` (comma-separated). Entries may
+    instead be ``NAME=VALUE`` literals for values that differ per side —
+    e.g. a guest-only relay URL the server process itself must not use;
+    the server environment is not consulted for those."""
+
+    secrets: list[SecretSpec] = []
+    """Host secrets handed to msb as protected secrets (``msb create
+    --secret``). The guest receives a placeholder per name; msb
+    substitutes the real value — read from the server environment at
+    start time — for the configured hosts only. Names listed here are
+    excluded from plain ``-e`` injection even when ``env`` also names
+    them, so the real value never rides in argv or the guest
+    environment. Keep values that must land verbatim in the guest (e.g.
+    a JSON blob materialized to a file by ``boot_command``) in ``env``
+    instead: substitution rewrites requests, not files."""
 
     network_mode: str | None = None
     """High-level ``--net`` profile: ``public``, ``private``, ``host``,
@@ -141,8 +207,11 @@ class MsbBridgeConfig(BaseModel):
     ids must be unique."""
 
     @model_validator(mode="after")
-    def _unique_profile_ids(self) -> MsbBridgeConfig:
+    def _unique_ids(self) -> MsbBridgeConfig:
         ids = [p.id for p in self.profiles]
         if len(ids) != len(set(ids)):
             raise ValueError("sandbox.msb-bridge.profiles ids must be unique")
+        envs = [s.env for s in self.secrets]
+        if len(envs) != len(set(envs)):
+            raise ValueError("sandbox.msb-bridge.secrets env names must be unique")
         return self

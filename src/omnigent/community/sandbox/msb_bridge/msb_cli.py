@@ -9,6 +9,7 @@ is available on the inspection commands (``status``, ``jobs``).
 from __future__ import annotations
 
 import glob
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -58,6 +59,7 @@ def run_msb(
     *,
     timeout: float,
     check: bool = True,
+    extra_env: dict[str, str] | None = None,
 ) -> subprocess.CompletedProcess[str]:
     """Run the msb CLI and capture its output.
 
@@ -66,8 +68,14 @@ def run_msb(
     :param timeout: Wall-clock seconds before the process is killed.
     :param check: When ``True``, raise :class:`MsbError` on non-zero exit
         or timeout.
+    :param extra_env: Extra environment variables for the child. WSL
+        interop only forwards WSL variables to Windows processes when
+        they are listed in ``WSLENV``, so callers passing secrets must
+        extend ``WSLENV`` here (msb reads secret values from its own
+        environment).
     :returns: The completed process with decoded stdout/stderr.
     """
+    env = {**os.environ, **extra_env} if extra_env else None
     try:
         completed = subprocess.run(
             [exe, *args],
@@ -76,6 +84,7 @@ def run_msb(
             encoding="utf-8",
             errors="replace",
             timeout=timeout,
+            env=env,
         )
     except subprocess.TimeoutExpired as exc:
         if check:

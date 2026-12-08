@@ -62,6 +62,7 @@ def main(argv: list[str]) -> int:
             "image": rest[0] if rest and not rest[0].startswith("-") else None,
             "status": "Running",
             "args": rest,
+            "wslenv": os.environ.get("WSLENV", ""),
         }
         _save(state)
         print(name)

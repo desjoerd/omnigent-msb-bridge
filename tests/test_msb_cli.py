@@ -63,3 +63,13 @@ class TestRunMsb:
     def test_missing_exe_raises(self):
         with pytest.raises(MsbError, match="could not run"):
             run_msb("/nonexistent/msb", ["ls"], timeout=5)
+
+    def test_extra_env_merges_into_child_env(self, monkeypatch):
+        monkeypatch.setenv("MSB_CLI_BASE_VAR", "base")
+        monkeypatch.delenv("WSLENV", raising=False)
+        completed = run_msb(
+            "/usr/bin/env", [], timeout=10, extra_env={"WSLENV": "GIT_TOKEN"}
+        )
+        env_lines = completed.stdout.splitlines()
+        assert "MSB_CLI_BASE_VAR=base" in env_lines
+        assert "WSLENV=GIT_TOKEN" in env_lines

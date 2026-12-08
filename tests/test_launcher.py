@@ -114,6 +114,105 @@ class TestProvision:
         commands = [args[0] for args in fake_msb.recorded()]
         assert commands == ["create", "stop", "rm"]
 
+    def test_provision_secret_flags_and_env_exclusion(
+        self, fake_msb: FakeMsb, monkeypatch
+    ):
+        from omnigent.community.sandbox.msb_bridge.config import SecretSpec
+
+        monkeypatch.setenv("GIT_TOKEN", "s3cret")
+        monkeypatch.setenv("OTHER_VAR", "other")
+        launcher = MsbBridgeLauncher(
+            config=MsbBridgeConfig(
+                msb_path=fake_msb.path,
+                env=["GIT_TOKEN", "OTHER_VAR"],
+                secrets=[
+                    SecretSpec(
+                        env="GIT_TOKEN",
+                        hosts=["github.com", "api.github.com"],
+                        options=["no-headers"],
+                    )
+                ],
+            )
+        )
+        launcher.provision("managed-sec")
+        (create_args,) = fake_msb.recorded()
+        assert create_args[create_args.index("--secret") + 1] == (
+            "GIT_TOKEN:no-headers@github.com,api.github.com"
+        )
+        # the secret-managed name is excluded from plain -e injection
+        env_pairs = [
+            create_args[i + 1] for i, a in enumerate(create_args) if a == "-e"
+        ]
+        assert env_pairs == ["OTHER_VAR=other"]
+        assert "s3cret" not in create_args
+
+    def test_provision_literal_env_entry(self, fake_msb: FakeMsb, monkeypatch):
+        monkeypatch.setenv("QWEN4_BASE_URL", "http://127.0.0.1:8642/v1")
+        monkeypatch.setenv("PLAIN_VAR", "p")
+        launcher = MsbBridgeLauncher(
+            config=MsbBridgeConfig(
+                msb_path=fake_msb.path,
+                env=[
+                    "QWEN4_BASE_URL=http://host.microsandbox.internal:8642/v1",
+                    "PLAIN_VAR",
+                ],
+            )
+        )
+        launcher.provision("managed-lit")
+        (create_args,) = fake_msb.recorded()
+        env_pairs = [
+            create_args[i + 1] for i, a in enumerate(create_args) if a == "-e"
+        ]
+        # the literal wins over the server-env value of the same name
+        assert env_pairs == [
+            "QWEN4_BASE_URL=http://host.microsandbox.internal:8642/v1",
+            "PLAIN_VAR=p",
+        ]
+
+    def test_provision_empty_literal_name_fails(self, fake_msb: FakeMsb):
+        launcher = MsbBridgeLauncher(
+            config=MsbBridgeConfig(msb_path=fake_msb.path, env=["=oops"])
+        )
+        with pytest.raises(click.ClickException, match="no variable name"):
+            launcher.provision("managed-lit2")
+
+    def test_provision_unset_secret_env_fails(self, fake_msb: FakeMsb, monkeypatch):
+        from omnigent.community.sandbox.msb_bridge.config import SecretSpec
+
+        monkeypatch.delenv("GIT_TOKEN", raising=False)
+        launcher = MsbBridgeLauncher(
+            config=MsbBridgeConfig(
+                msb_path=fake_msb.path,
+                secrets=[SecretSpec(env="GIT_TOKEN", hosts=["github.com"])],
+            )
+        )
+        with pytest.raises(click.ClickException, match="GIT_TOKEN"):
+            launcher.provision("managed-x")
+        assert fake_msb.recorded() == []
+
+    def test_provision_secret_wslenv_passthrough(self, fake_msb: FakeMsb, monkeypatch):
+        from omnigent.community.sandbox.msb_bridge.config import SecretSpec
+
+        monkeypatch.setenv("GIT_TOKEN", "s3cret")
+        monkeypatch.setenv("WSLENV", "PRESERVME/p")
+        launcher = MsbBridgeLauncher(
+            config=MsbBridgeConfig(
+                msb_path=fake_msb.path,
+                secrets=[SecretSpec(env="GIT_TOKEN", hosts=["github.com"])],
+            )
+        )
+        sandbox_id = launcher.provision("managed-wslenv")
+        # msb.exe must see GIT_TOKEN through interop, keeping pre-existing
+        # WSLENV entries (with flags) intact
+        wslenv = fake_msb.state()["sandboxes"][sandbox_id]["wslenv"]
+        assert "PRESERVME/p" in wslenv.split(":")
+        assert "GIT_TOKEN" in wslenv.split(":")
+
+    def test_provision_no_secrets_leaves_wslenv_alone(self, launcher, fake_msb: FakeMsb, monkeypatch):
+        monkeypatch.setenv("WSLENV", "ONLY/p")
+        sandbox_id = launcher.provision("managed-nowslenv")
+        assert fake_msb.state()["sandboxes"][sandbox_id]["wslenv"] == "ONLY/p"
+
 
 class TestRun:
     def test_run_success(self, launcher, fake_msb: FakeMsb):
@@ -303,6 +402,31 @@ class TestSandboxProfiles:
         (create_args,) = fake_msb.recorded()
         assert create_args[1] == "docker.io/me/rust:1"
         assert create_args[create_args.index("--cpus") + 1] == "4"
+
+    def test_select_profile_applies_secret_overrides(self, fake_msb: FakeMsb, monkeypatch):
+        from omnigent.community.sandbox.msb_bridge.config import SandboxProfileSpec, SecretSpec
+
+        monkeypatch.setenv("PROF_TOK", "p")
+        config = MsbBridgeConfig(
+            msb_path=fake_msb.path,
+            image="alpine",
+            secrets=[SecretSpec(env="BASE_TOK", hosts=["base.example"])],
+            profiles=[
+                SandboxProfileSpec(
+                    id="sec",
+                    name="Secrets",
+                    secrets=[SecretSpec(env="PROF_TOK", hosts=["prof.example"])],
+                )
+            ],
+        )
+        launcher = MsbBridgeLauncher(config=config)
+        (sec,) = launcher.list_profiles(None)
+        launcher.select_profile(None, sec)
+        # the override replaces the base list and re-validates into specs
+        assert [s.token() for s in launcher._config.secrets] == ["PROF_TOK@prof.example"]
+        launcher.provision("managed-secren")
+        (create_args,) = fake_msb.recorded()
+        assert create_args[create_args.index("--secret") + 1] == "PROF_TOK@prof.example"
 
     def test_select_profile_changed_revision(self, fake_msb: FakeMsb):
         from omnigent.onboarding.sandboxes.profiles import SandboxProfileChanged

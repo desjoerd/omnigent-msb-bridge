@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "omnigent-msb-bridge"
-version = "0.1.0"
+version = "0.2.0"
 description = "Omnigent sandbox provider bridging to the Windows microsandbox (msb) CLI via WSL interop"
 readme = "README.md"
 requires-python = ">=3.12"

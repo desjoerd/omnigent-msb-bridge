@@ -33,8 +33,30 @@ from .config import (
     HOST_IMAGE_ENV_VAR,
     MsbBridgeConfig,
     SandboxProfileSpec,
+    SecretSpec,
 )
 from .msb_cli import MsbError, resolve_msb_executable, run_msb
+
+
+def _secret_wslenv(names: list[str]) -> dict[str, str] | None:
+    """Build the ``WSLENV`` passthrough for secret env names, or ``None``.
+
+    WSL interop does not pass the WSL environment to Windows processes
+    unless the variable is listed in ``WSLENV``; msb reads secret values
+    from its own environment at start time, so every secret env name must
+    be listed for the ``msb.exe`` children. Existing entries (possibly
+    carrying flags like ``NAME/p``) are preserved and de-duplicated by
+    name.
+    """
+    if not names:
+        return None
+    entries = [entry for entry in os.environ.get("WSLENV", "").split(":") if entry]
+    known = {entry.split("/", 1)[0] for entry in entries}
+    for name in names:
+        if name not in known:
+            entries.append(name)
+            known.add(name)
+    return {"WSLENV": ":".join(entries)}
 
 
 class MsbBridgeLauncher(ExecModelHostLauncher):
@@ -110,8 +132,13 @@ class MsbBridgeLauncher(ExecModelHostLauncher):
                 f"msb-bridge profile '{profile.id}' changed or no longer exists; "
                 "choose it again"
             )
+        # Validate the merged config rather than raw-copying: profile
+        # overrides arrive as plain dicts (``model_dump``) and nested
+        # models like ``secrets`` must be re-parsed into their spec types.
         overrides = spec.overrides()
-        self._config = self._config.model_copy(update=overrides)
+        self._config = MsbBridgeConfig.model_validate(
+            {**self._config.model_dump(), **overrides}
+        )
 
     # ── Config resolution ──────────────────────────────
 
@@ -132,19 +159,34 @@ class MsbBridgeLauncher(ExecModelHostLauncher):
     def _resolve_sandbox_env(self) -> dict[str, str]:
         """Resolve env vars to inject, failing loud on an unset name.
 
-        Mirrors the built-in microsandbox provider: explicit config names
-        win, otherwise the comma-separated passthrough env var applies.
+        Mirrors the built-in microsandbox provider: explicit config
+        entries win, otherwise the comma-separated passthrough env var
+        applies. Config entries are env var *names*, or ``NAME=VALUE``
+        literals for values that differ per side — e.g. a URL only
+        resolvable from inside the msb guest network, where the server
+        process itself needs a different one.
         """
         if self._config.env is not None:
-            names = self._config.env
+            entries = self._config.env
         else:
-            names = [
+            entries = [
                 name.strip()
                 for name in os.environ.get(SANDBOX_ENV_PASSTHROUGH_ENV_VAR, "").split(",")
                 if name.strip()
             ]
         resolved: dict[str, str] = {}
-        for name in names:
+        for entry in entries:
+            if "=" in entry:
+                name, _, value = entry.partition("=")
+                name = name.strip()
+                if not name:
+                    raise click.ClickException(
+                        f"sandbox env entry '{entry}' has no variable name "
+                        "before '='."
+                    )
+                resolved[name] = value
+                continue
+            name = entry
             value = os.environ.get(name)
             if value is None:
                 raise click.ClickException(
@@ -154,6 +196,24 @@ class MsbBridgeLauncher(ExecModelHostLauncher):
                 )
             resolved[name] = value
         return resolved
+
+    def _resolve_secrets(self) -> list[SecretSpec]:
+        """Validate the configured secrets, failing loud on an unset host env.
+
+        The launcher never touches the real values: msb reads them from
+        the host environment at start time (via the ``WSLENV`` passthrough
+        :meth:`provision` builds for the ``msb.exe`` children). Checking
+        here turns a typo'd or missing variable into an actionable launch
+        error instead of an obscure msb failure.
+        """
+        for spec in self._config.secrets:
+            if os.environ.get(spec.env) is None:
+                raise click.ClickException(
+                    f"sandbox secret env '{spec.env}' but it is not set in "
+                    "the server's environment - set it (or remove it from "
+                    "sandbox.msb-bridge.secrets)."
+                )
+        return self._config.secrets
 
     # ── SandboxLifecycle primitives ────────────────────
 
@@ -175,7 +235,16 @@ class MsbBridgeLauncher(ExecModelHostLauncher):
         """
         config = self._config
         image = self._resolve_image()
-        sandbox_env = self._resolve_sandbox_env()
+        secret_specs = self._resolve_secrets()
+        secret_names = {spec.env for spec in secret_specs}
+        # Secret-managed names win over plain injection: the real value
+        # must not ride in argv or the guest environment.
+        sandbox_env = {
+            key: value
+            for key, value in self._resolve_sandbox_env().items()
+            if key not in secret_names
+        }
+        secret_env = _secret_wslenv([spec.env for spec in secret_specs])
         sandbox_id = f"{name}-{secrets.token_hex(3)}"
         click.echo(f"▸ Creating msb sandbox '{sandbox_id}' from {image}")
 
@@ -193,6 +262,8 @@ class MsbBridgeLauncher(ExecModelHostLauncher):
         ]
         for key, value in sandbox_env.items():
             args += ["-e", f"{key}={value}"]
+        for spec in secret_specs:
+            args += ["--secret", spec.token()]
         if config.network_mode:
             args += ["--net", config.network_mode]
         for rule in config.net_rules:
@@ -203,7 +274,12 @@ class MsbBridgeLauncher(ExecModelHostLauncher):
             args += ["--idle-timeout", f"{config.idle_timeout_s}s"]
 
         try:
-            run_msb(self._cli(), args, timeout=config.provision_timeout_s)
+            run_msb(
+                self._cli(),
+                args,
+                timeout=config.provision_timeout_s,
+                extra_env=secret_env,
+            )
         except MsbError as exc:
             self._best_effort_remove(sandbox_id)
             raise click.ClickException(f"msb sandbox creation failed: {exc.message}") from exc
@@ -219,6 +295,7 @@ class MsbBridgeLauncher(ExecModelHostLauncher):
                     self._cli(),
                     ["exec", "-d", sandbox_id, "--", *config.boot_command],
                     timeout=config.run_timeout_s,
+                    extra_env=secret_env,
                 )
             except MsbError as exc:
                 self._best_effort_remove(sandbox_id)

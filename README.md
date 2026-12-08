@@ -31,27 +31,71 @@ uv tool install omnigent --with <path-to-or-name-of-this-package>
 Server `config.yaml` block (validated by a pydantic model with
 `extra="forbid"` — typos stop server startup):
 
-Verified working config (this machine):
+Verified working config (this machine, mirrored-mode WSL):
 
 ```yaml
 sandbox:
   provider: msb-bridge
-  server_url: http://172.29.156.219:6767   # the WSL-side address, see caveat
+  server_url: http://host.microsandbox.internal:6767  # msb relays this to the host loopback
   msb-bridge:
     # msb_path: /mnt/c/Users/you/.microsandbox/bin/msb.exe  # optional; auto-resolved
-    image: ghcr.io/omnigent-ai/omnigent-host:latest          # default
+    image: localhost:5000/clear-tariff-omnigent:latest     # delivered via the WSL-side registry
     network_mode: public              # msb --net profile
     net_rules:                        # raw --net-rule tokens
-      - "allow@172.29.144.0/20"       # REQUIRED: msb default denies private
-                                      # destinations; /20 covers WSL IP changes
+      - "allow@host"                  # REQUIRED: msb default policy denies
+                                      # host.microsandbox.internal otherwise
+    secrets:                          # protected secrets, see below
+      - env: GIT_TOKEN
+        hosts: [github.com, api.github.com]
+    env:
+      - CODEX_AUTH_JSON               # server-env name injected as-is
+      - QWEN4_BASE_URL=http://host.microsandbox.internal:8642/v1  # NAME=VALUE literal
 ```
 
 Optional keys: `cpus` (2), `memory_mib` (4096), `env` (server env var names
-injected into sandboxes), `net_default`, `idle_timeout_s` (86400), plus the
+injected into sandboxes, or `NAME=VALUE` literals for values that differ
+per side — the guest-only relay URLs above are the worked example),
+`secrets` (see below), `net_default`, `idle_timeout_s` (86400), plus the
 three timeout knobs.
 
 `msb_path` resolution order: explicit config → `/mnt/c/Users/*/\.microsandbox/bin/msb.exe`
 (glob, no hardcoded username) → `msb` on PATH.
+
+## Secrets (msb protected secrets)
+
+`secrets:` entries hand a server-env variable to msb as a **protected
+secret** (`msb create --secret 'ENV[:OPTIONS]@HOST[,HOST...]'`). The guest
+only ever sees a placeholder; msb substitutes the real value — read from
+the host environment at start time — into requests to the listed hosts
+only. Headers are substituted by default (including HTTP Basic auth);
+`query` and `body` substitution is opt-in. The real value never appears
+in the sandbox config, in argv, or in the guest environment.
+
+```yaml
+    secrets:
+      - env: GIT_TOKEN                       # server-env var holding the value
+        hosts: [github.com, api.github.com]  # substitution targets
+        options: []                          # optional raw msb tokens:
+                                             # no-headers, headers=[X-F,...],
+                                             # query, body, passthrough=HOST
+```
+
+- The host image's git credential helper turns `GIT_TOKEN` into Basic
+  auth for `git clone`/`fetch`/`push`, which msb substitutes for the
+  allowed hosts — private-repo clones work without the token ever
+  entering the VM.
+- **WSLENV passthrough**: WSL interop does not pass the WSL environment
+  to Windows processes unless the name is listed in `WSLENV`. The
+  launcher extends `WSLENV` with every secret env name for its
+  `msb.exe` children (preserving pre-existing entries, flags intact) —
+  that is how msb receives the values to read at start time.
+- Names in `secrets:` are excluded from plain `-e` injection even when
+  `env:` also lists them, so the real value never rides in argv.
+- Keep values that must land verbatim inside the guest (e.g.
+  `CODEX_AUTH_JSON`, materialized to a file by `boot_command`) in
+  `env:` — substitution rewrites requests, not files.
+- An unset secret env var fails the launch with an actionable error
+  before any `msb` call.
 
 ## Sandbox profiles (per-project images)
 
@@ -97,46 +141,50 @@ Requirements and semantics:
   public package): a `registry:2` container runs under podman on port 5000
   (the boot script starts it as `msb-registry`), images are pushed with
   `podman push --tls-verify=false localhost:5000/<name>:<tag>`, and the
-  Windows side pulls with `msb pull --insecure <wsl-ip>:5000/<name>:<tag>`
-  (msb otherwise forces HTTPS). Profile `image:` fields reference
-  `<wsl-ip>:5000/...`; the boot script refreshes that IP after a WSL
-  reboot, like `server_url`. A host image must put `omnigent` on PATH and
-  set `IS_SANDBOX=1` (see `.devcontainer/Dockerfile.omnigent` in the
-  CLEAR-Tariff repo for a worked example).
+  Windows side pulls with `msb pull --force --insecure localhost:5000/<name>:<tag>`
+  (msb otherwise forces HTTPS, and `msb create` has no insecure flag — the
+  image must be pre-pulled so create hits the cache). Windows `localhost:5000`
+  reaches the WSL registry container through mirrored-mode shared loopback.
+  Profile `image:` fields reference `localhost:5000/...`. A host image must
+  put `omnigent` on PATH and set `IS_SANDBOX=1` (see `.devcontainer/Dockerfile.omnigent`
+  in the CLEAR-Tariff repo for a worked example).
 
-## Networking caveat (WSL2 NAT)
+## Networking (mirrored-mode WSL + msb host relay)
 
-The VMs run on Windows; the Omnigent server runs in WSL. Validated on this
-machine (msb 0.8.4, WSL2 NAT mode):
+The VMs run on Windows; the Omnigent server runs in WSL. WSL runs in
+**mirrored-mode networking** on this machine, so loopback is shared
+between WSL and Windows in both directions:
 
-- A guest **can** reach the WSL distro IP, but msb's default network policy
-  **denies private destinations** — you must add an explicit `--net-rule`
-  (via `net_rules`) allowing the WSL address or subnet.
-- The Omnigent server must listen on `0.0.0.0`, not just `127.0.0.1` —
-  guest traffic arrives NATed via the Windows WSL vEthernet adapter.
-- The WSL NAT subnet (`172.29.x.x` here) is re-randomized on WSL restarts,
-  so `server_url` may need updating after a reboot. No Windows-side changes
-  are required.
+- The server binds `127.0.0.1` only. Windows-side tools and WSL-side
+  services each reach the other's loopback ports via `localhost`.
+- Guests reach loopback-bound host services through msb's
+  **`host.microsandbox.internal`** name (172.16.0.13): msb relays it to
+  the *host's* loopback. `server_url` therefore points at
+  `http://host.microsandbox.internal:6767`, and `net_rules` needs
+  `allow@host` (msb's default policy denies the target otherwise).
+- Services with Host-header checks (DNS-rebinding protection, e.g.
+  llama-server) must allowlist the `.internal` Host header for guest
+  traffic to work.
+- No WSL IP refresh is needed anymore: mirrored mode has no per-boot
+  NAT subnet to track, and Windows-originated traffic to the WSL LAN IP
+  does not work anyway — use `localhost` (shared loopback) instead.
 - `omnigent host` (local mode) hardcodes its server child to `127.0.0.1`,
   so managed sandboxes need the server run separately:
 
   ```bash
-  ~/run-omnigent-server.sh   # refreshes server_url with the current WSL IP,
-                             # binds 0.0.0.0, keeps single-user mode
+  ~/run-omnigent-server.sh   # binds 127.0.0.1, keeps single-user mode
   ```
 
-  The browser UI keeps working on `http://localhost:6767` via WSL localhost
-  forwarding.
-- `--net host` on msb.exe does **not** share the Windows loopback (the guest
-  stays on msb's private NAT), so there is no loopback shortcut.
+  The browser UI keeps working on `http://localhost:6767`.
 
 ## End-to-end validation (this machine)
 
 `POST /v1/sessions` with `host_type: "managed"`, `sandbox_provider:
-"msb-bridge"` and a git repo as workspace: server → `msb create` (pulls the
-prebaked host image) → guest boots, clones the repo, dials back to the server
-through the WSL NAT → host and runner come online → session delete →
-`msb stop` + `msb rm`. All verified working.
+"msb-bridge"` and a git repo as workspace: server → `msb create` (image
+pre-pulled under the `localhost:5000/...` ref so create hits the cache) →
+guest boots, clones the repo, dials back to the server via
+`host.microsandbox.internal` → host and runner come online → session
+delete → `msb stop` + `msb rm`. All verified working.
 
 ## Smoke test
 
