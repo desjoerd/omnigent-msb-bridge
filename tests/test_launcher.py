@@ -343,6 +343,40 @@ class TestResumeAndStatus:
         launcher.resume(sandbox_id)
         assert launcher.is_running(sandbox_id) is True
 
+    def test_resume_secret_wslenv_passthrough(self, fake_msb, monkeypatch):
+        # `msb start` re-validates the stored secret config against the
+        # environment msb.exe sees; WSL interop only forwards names listed
+        # in WSLENV, so resume must extend it like provision does.
+        from omnigent.community.sandbox.msb_bridge.config import SecretSpec
+
+        monkeypatch.setenv("GIT_TOKEN", "s3cret")
+        monkeypatch.setenv("WSLENV", "PRESERVME/p")
+        launcher = MsbBridgeLauncher(
+            config=MsbBridgeConfig(
+                msb_path=fake_msb.path,
+                secrets=[SecretSpec(env="GIT_TOKEN", hosts=["github.com"])],
+            )
+        )
+        sandbox_id = launcher.provision("managed-resume-wslenv")
+        run_msb = __import__(
+            "omnigent.community.sandbox.msb_bridge.msb_cli", fromlist=["run_msb"]
+        ).run_msb
+        run_msb(launcher._cli(), ["stop", sandbox_id], timeout=5)
+        launcher.resume(sandbox_id)
+        wslenv = fake_msb.state()["sandboxes"][sandbox_id]["start_wslenv"].split(":")
+        assert "PRESERVME/p" in wslenv
+        assert "GIT_TOKEN" in wslenv
+
+    def test_resume_no_secrets_leaves_wslenv_alone(self, launcher, fake_msb, monkeypatch):
+        monkeypatch.setenv("WSLENV", "ONLY/p")
+        sandbox_id = launcher.provision("managed-resume-nowslenv")
+        run_msb = __import__(
+            "omnigent.community.sandbox.msb_bridge.msb_cli", fromlist=["run_msb"]
+        ).run_msb
+        run_msb(launcher._cli(), ["stop", sandbox_id], timeout=5)
+        launcher.resume(sandbox_id)
+        assert fake_msb.state()["sandboxes"][sandbox_id]["start_wslenv"] == "ONLY/p"
+
     def test_resume_missing_sandbox_gone(self, launcher):
         from omnigent.onboarding.sandboxes.base import SandboxGoneError
 

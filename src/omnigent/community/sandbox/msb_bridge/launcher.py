@@ -441,12 +441,24 @@ class MsbBridgeLauncher(ExecModelHostLauncher):
         The writable layer survives a stop, so the sandbox comes back with
         its state intact.
 
+        ``msb start`` re-validates the sandbox's stored secret config
+        against the environment msb.exe sees, so the secret env names must
+        ride through WSL interop via ``WSLENV`` — the same passthrough
+        :meth:`provision` builds for ``create``. Without it msb fails with
+        ``invalid config: secret <NAME>: host environment variable <NAME>
+        is not set`` whenever a stopped sandbox is woken.
+
         :param sandbox_id: Target sandbox name.
         :raises SandboxGoneError: If the sandbox no longer exists.
         :raises click.ClickException: If the start fails.
         """
         try:
-            run_msb(self._cli(), ["start", sandbox_id], timeout=300.0)
+            run_msb(
+                self._cli(),
+                ["start", sandbox_id],
+                timeout=300.0,
+                extra_env=_secret_wslenv([spec.env for spec in self._config.secrets]),
+            )
         except MsbError as exc:
             if "not found" in exc.message.lower():
                 raise SandboxGoneError(

@@ -141,6 +141,9 @@ def main(argv: list[str]) -> int:
             print(f"error: sandbox '{name}' not found", file=sys.stderr)
             return 1
         box["status"] = "Running"
+        # Record the WSLENV seen by `start` so tests can assert the
+        # secret passthrough the launcher extends for the wake.
+        box["start_wslenv"] = os.environ.get("WSLENV", "")
         _save(state)
         return 0
 
