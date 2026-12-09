@@ -52,7 +52,9 @@ sandbox:
       - QWEN4_BASE_URL=http://host.microsandbox.internal:8642/v1  # NAME=VALUE literal
 ```
 
-Optional keys: `cpus` (2), `memory_mib` (4096), `env` (server env var names
+Optional keys: `cpus` (2), `memory_mib` (4096), `root_disk` (msb default;
+`msb create --root-disk` spec, e.g. `"14G"` for the guest scratch disk),
+`env` (server env var names
 injected into sandboxes, or `NAME=VALUE` literals for values that differ
 per side — the guest-only relay URLs above are the worked example),
 `secrets` (see below), `net_default`, `idle_timeout_s` (86400), plus the
@@ -101,7 +103,8 @@ in the sandbox config, in argv, or in the guest environment.
 
 The provider manages Omnigent **sandbox profiles** — the first-class
 mechanism for per-project sandbox variation. Profiles live in the config
-block; each overrides base settings (`image`, `cpus`, `memory_mib`, `env`,
+block; each overrides base settings (`image`, `cpus`, `memory_mib`,
+`root_disk`, `env`,
 network keys, `idle_timeout_s`) and inherits everything else:
 
 ```yaml

@@ -21,6 +21,7 @@ def test_defaults():
     assert config.net_rules == []
     assert config.env is None
     assert config.secrets == []
+    assert config.root_disk is None
 
 
 class TestSecretSpec:

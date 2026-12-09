@@ -260,6 +260,8 @@ class MsbBridgeLauncher(ExecModelHostLauncher):
             "--label",
             f"omnigent-name={name}",
         ]
+        if config.root_disk:
+            args += ["--root-disk", config.root_disk]
         for key, value in sandbox_env.items():
             args += ["-e", f"{key}={value}"]
         for spec in secret_specs:

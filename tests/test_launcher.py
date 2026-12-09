@@ -57,6 +57,7 @@ class TestProvision:
         assert create_args[create_args.index("--name") + 1] == sandbox_id
         assert create_args[create_args.index("--cpus") + 1] == "2"
         assert create_args[create_args.index("--memory") + 1] == "4096M"
+        assert "--root-disk" not in create_args
         assert create_args[create_args.index("--idle-timeout") + 1] == "86400s"
         assert "omnigent-name=managed-abc" in create_args
         # The sandbox exists and is running in fake state
@@ -81,6 +82,16 @@ class TestProvision:
         assert create_args[create_args.index("--net") + 1] == "public"
         assert create_args[create_args.index("--net-rule") + 1] == "allow@172.29.0.0/16"
         assert create_args[create_args.index("--net-default") + 1] == "deny"
+
+    def test_provision_root_disk_flag(self, fake_msb: FakeMsb):
+        launcher = MsbBridgeLauncher(
+            config=MsbBridgeConfig(
+                msb_path=fake_msb.path, image="alpine", root_disk="14G"
+            )
+        )
+        launcher.provision("managed-disk")
+        (create_args,) = fake_msb.recorded()
+        assert create_args[create_args.index("--root-disk") + 1] == "14G"
 
     def test_provision_boot_command(self, fake_msb: FakeMsb):
         launcher = MsbBridgeLauncher(

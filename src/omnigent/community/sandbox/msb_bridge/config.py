@@ -95,6 +95,7 @@ class SandboxProfileSpec(BaseModel):
     image: str | None = None
     cpus: int | None = None
     memory_mib: int | None = None
+    root_disk: str | None = None
     env: list[str] | None = None
     secrets: list[SecretSpec] | None = None
     network_mode: str | None = None
@@ -148,6 +149,10 @@ class MsbBridgeConfig(BaseModel):
 
     memory_mib: int = DEFAULT_MEMORY_MIB
     """Memory per sandbox in MiB (``msb create -m <N>M``)."""
+
+    root_disk: str | None = None
+    """Root-disk size for OCI images (``msb create --root-disk <SPEC>``,
+    e.g. ``"14G"``). ``None`` keeps the msb default."""
 
     env: list[str] | None = None
     """Names of server-process environment variables to inject into every
