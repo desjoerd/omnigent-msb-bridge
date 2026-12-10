@@ -260,6 +260,8 @@ class MsbBridgeLauncher(ExecModelHostLauncher):
             "--label",
             f"omnigent-name={name}",
         ]
+        if config.max_memory_mib is not None:
+            args += ["--max-memory", f"{config.max_memory_mib}M"]
         if config.root_disk:
             args += ["--root-disk", config.root_disk]
         for key, value in sandbox_env.items():
@@ -466,6 +468,33 @@ class MsbBridgeLauncher(ExecModelHostLauncher):
                 ) from exc
             raise click.ClickException(
                 f"could not start msb sandbox '{sandbox_id}': {exc.message}"
+            ) from exc
+
+    def stop(self, sandbox_id: str) -> None:
+        """Stop a sandbox's compute without deleting it.
+
+        ``msb stop`` keeps the writable layer, so disk state and the
+        stored secret config survive the stop — :meth:`resume` brings the
+        same sandbox back under the same id. An already-stopped sandbox
+        counts as success; a sandbox that no longer exists raises
+        :class:`SandboxGoneError`.
+        """
+        try:
+            run_msb(
+                self._cli(),
+                ["stop", sandbox_id],
+                timeout=self._config.terminate_timeout_s,
+            )
+        except MsbError as exc:
+            message = exc.message.lower()
+            if "not found" in message:
+                raise SandboxGoneError(
+                    f"msb sandbox '{sandbox_id}' no longer exists"
+                ) from exc
+            if "not running" in message or "already" in message:
+                return
+            raise click.ClickException(
+                f"could not stop msb sandbox '{sandbox_id}': {exc.message}"
             ) from exc
 
     def is_running(self, sandbox_id: str) -> bool | None:

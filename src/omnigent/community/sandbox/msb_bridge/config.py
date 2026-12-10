@@ -95,6 +95,7 @@ class SandboxProfileSpec(BaseModel):
     image: str | None = None
     cpus: int | None = None
     memory_mib: int | None = None
+    max_memory_mib: int | None = None
     root_disk: str | None = None
     env: list[str] | None = None
     secrets: list[SecretSpec] | None = None
@@ -149,6 +150,13 @@ class MsbBridgeConfig(BaseModel):
 
     memory_mib: int = DEFAULT_MEMORY_MIB
     """Memory per sandbox in MiB (``msb create -m <N>M``)."""
+
+    max_memory_mib: int | None = None
+    """Boot-time maximum hotpluggable memory in MiB (``msb create
+    --max-memory <N>M``). ``None`` keeps the msb default. A small
+    ``memory_mib`` with a high ceiling lets sandboxes grow into what they
+    actually use instead of committing the full size up front — useful
+    when several sandboxes share one Windows host's commit limit."""
 
     root_disk: str | None = None
     """Root-disk size for OCI images (``msb create --root-disk <SPEC>``,
@@ -219,4 +227,13 @@ class MsbBridgeConfig(BaseModel):
         envs = [s.env for s in self.secrets]
         if len(envs) != len(set(envs)):
             raise ValueError("sandbox.msb-bridge.secrets env names must be unique")
+        return self
+
+    @model_validator(mode="after")
+    def _memory_ceiling(self) -> MsbBridgeConfig:
+        if self.max_memory_mib is not None and self.max_memory_mib < self.memory_mib:
+            raise ValueError(
+                f"sandbox.msb-bridge.max_memory_mib ({self.max_memory_mib}) must be "
+                f">= memory_mib ({self.memory_mib})"
+            )
         return self

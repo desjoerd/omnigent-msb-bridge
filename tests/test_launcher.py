@@ -57,6 +57,7 @@ class TestProvision:
         assert create_args[create_args.index("--name") + 1] == sandbox_id
         assert create_args[create_args.index("--cpus") + 1] == "2"
         assert create_args[create_args.index("--memory") + 1] == "4096M"
+        assert "--max-memory" not in create_args
         assert "--root-disk" not in create_args
         assert create_args[create_args.index("--idle-timeout") + 1] == "86400s"
         assert "omnigent-name=managed-abc" in create_args
@@ -92,6 +93,20 @@ class TestProvision:
         launcher.provision("managed-disk")
         (create_args,) = fake_msb.recorded()
         assert create_args[create_args.index("--root-disk") + 1] == "14G"
+
+    def test_provision_max_memory_flag(self, fake_msb: FakeMsb):
+        launcher = MsbBridgeLauncher(
+            config=MsbBridgeConfig(
+                msb_path=fake_msb.path,
+                image="alpine",
+                memory_mib=4096,
+                max_memory_mib=12288,
+            )
+        )
+        launcher.provision("managed-memcap")
+        (create_args,) = fake_msb.recorded()
+        assert create_args[create_args.index("--memory") + 1] == "4096M"
+        assert create_args[create_args.index("--max-memory") + 1] == "12288M"
 
     def test_provision_boot_command(self, fake_msb: FakeMsb):
         launcher = MsbBridgeLauncher(
@@ -366,6 +381,30 @@ class TestResumeAndStatus:
         wslenv = fake_msb.state()["sandboxes"][sandbox_id]["start_wslenv"].split(":")
         assert "PRESERVME/p" in wslenv
         assert "GIT_TOKEN" in wslenv
+
+    def test_stop_keeps_sandbox_resumable(self, launcher, fake_msb):
+        sandbox_id = launcher.provision("managed-stop")
+        launcher.stop(sandbox_id)
+        state = fake_msb.state()["sandboxes"]
+        assert state[sandbox_id]["status"] == "Stopped"
+        # The sandbox is parked, not deleted: resume brings it back.
+        launcher.resume(sandbox_id)
+        assert launcher.is_running(sandbox_id) is True
+
+    def test_stop_already_stopped_is_success(self, launcher, fake_msb):
+        sandbox_id = launcher.provision("managed-stop-twice")
+        run_msb = __import__(
+            "omnigent.community.sandbox.msb_bridge.msb_cli", fromlist=["run_msb"]
+        ).run_msb
+        run_msb(launcher._cli(), ["stop", sandbox_id], timeout=5)
+        launcher.stop(sandbox_id)
+        assert fake_msb.state()["sandboxes"][sandbox_id]["status"] == "Stopped"
+
+    def test_stop_missing_sandbox_gone(self, launcher):
+        from omnigent.onboarding.sandboxes.base import SandboxGoneError
+
+        with pytest.raises(SandboxGoneError):
+            launcher.stop("gone-123")
 
     def test_resume_no_secrets_leaves_wslenv_alone(self, launcher, fake_msb, monkeypatch):
         monkeypatch.setenv("WSLENV", "ONLY/p")

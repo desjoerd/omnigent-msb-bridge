@@ -22,6 +22,17 @@ def test_defaults():
     assert config.env is None
     assert config.secrets == []
     assert config.root_disk is None
+    assert config.max_memory_mib is None
+
+
+def test_max_memory_below_boot_memory_rejected():
+    with pytest.raises(ValidationError, match="max_memory_mib"):
+        MsbBridgeConfig(memory_mib=8192, max_memory_mib=4096)
+
+
+def test_max_memory_defaults_to_boot_memory_ok():
+    config = MsbBridgeConfig(memory_mib=4096, max_memory_mib=4096)
+    assert config.max_memory_mib == 4096
 
 
 class TestSecretSpec:
